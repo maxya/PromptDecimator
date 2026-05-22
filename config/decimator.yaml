@@ -1,0 +1,25 @@
+server:
+  host: "0.0.0.0"
+  port: 8000
+
+compression_profiles:
+  bypass_threshold_tokens: 4000
+  compression_ratio_target: 0.50
+  max_uncompressed_tail_messages: 3
+
+rulesets:
+  prune_tool_outputs:
+    enabled: true
+    max_tool_char_limit: 1000
+    retention_strategy: "head_and_tail_digest"
+  syntax_preserver:
+    parse_embedded_markdown_codeblocks: true
+    languages_enabled:
+      - "python"
+      - "javascript"
+      - "typescript"
+      - "go"
+  text_heuristics:
+    strip_duplicate_newlines: true
+    strip_markdown_images: false
+    remove_git_diff_hashes: true

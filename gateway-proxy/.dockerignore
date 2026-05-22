@@ -1,0 +1,8 @@
+.git
+.github
+docs
+.claude
+tmp
+*.md
+.gitignore
+.golangci.yml

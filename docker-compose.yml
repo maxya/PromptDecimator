@@ -1,0 +1,44 @@
+# Compose v2+ — no version: field required or recommended
+
+services:
+  gateway-proxy:
+    build:
+      context: ./gateway-proxy
+      dockerfile: Dockerfile
+    container_name: decimator-gateway
+    ports:
+      - "8642:8642"
+    environment:
+      - WORKER_URL=http://compactor-worker:8000
+      - PROXY_PORT=8642
+      - LOG_LEVEL=info
+    depends_on:
+      compactor-worker:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  compactor-worker:
+    build:
+      context: ./compactor-worker
+      dockerfile: Dockerfile
+    container_name: decimator-worker
+    # No host port binding — worker is internal to the Docker network only.
+    # Access via http://compactor-worker:8000 from gateway-proxy.
+    expose:
+      - "8000"
+    volumes:
+      - ./config:/app/config
+    environment:
+      - PYTHONUNBUFFERED=1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
