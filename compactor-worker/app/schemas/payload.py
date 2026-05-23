@@ -2,27 +2,36 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class AnthropicMessage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     role: str
     content: str | list[dict[str, Any]]
 
 
 class AnthropicCompressRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     model: str
     messages: list[AnthropicMessage]
     max_tokens: int
-    system: str | None = None
+    # system may be a plain string or a list of content blocks per the Anthropic API spec
+    system: str | list[dict[str, Any]] | None = None
 
 
 class OpenAIMessage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     role: str
     content: str | list[dict[str, Any]] | None = None
 
 
 class OpenAICompressRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     model: str
     messages: list[OpenAIMessage]
     stream: bool = False

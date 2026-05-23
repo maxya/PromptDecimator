@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -12,9 +14,18 @@ import (
 	"time"
 )
 
+const (
+	anthropicUpstream = "https://api.anthropic.com"
+	openaiUpstream    = "https://api.openai.com"
+	bypassThreshold   = 16_000
+	maxRequestBytes   = 32 * 1024 * 1024
+)
+
 type ProxyGateway struct {
-	WorkerURL    string
-	workerClient *http.Client
+	WorkerURL       string
+	workerClient    *http.Client
+	anthropicRemote *url.URL
+	openaiRemote    *url.URL
 }
 
 func main() {
@@ -28,55 +39,100 @@ func main() {
 		port = "8642"
 	}
 
-	gateway := &ProxyGateway{
-		WorkerURL:    workerURL,
-		workerClient: &http.Client{Timeout: 10 * time.Second},
+	anthropicRemote, err := url.Parse(anthropicUpstream)
+	if err != nil {
+		log.Fatalf("invalid anthropic upstream URL: %v", err)
+	}
+	openaiRemote, err := url.Parse(openaiUpstream)
+	if err != nil {
+		log.Fatalf("invalid openai upstream URL: %v", err)
 	}
 
-	http.HandleFunc("/v1/messages", gateway.HandleAnthropicProxy)
-	http.HandleFunc("/v1/chat/completions", gateway.HandleOpenAIProxy)
+	gateway := &ProxyGateway{
+		WorkerURL:       workerURL,
+		workerClient:    &http.Client{Timeout: 10 * time.Second},
+		anthropicRemote: anthropicRemote,
+		openaiRemote:    openaiRemote,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/messages", gateway.HandleAnthropicProxy)
+	mux.HandleFunc("/v1/chat/completions", gateway.HandleOpenAIProxy)
+
+	srv := &http.Server{
+		Addr:    ":" + port,
+		Handler: mux,
+		// ReadTimeout caps inbound request headers + body.
+		ReadTimeout: 30 * time.Second,
+		// WriteTimeout intentionally omitted — streaming SSE responses must not be cut off.
+	}
 
 	slog.Info("PromptDecimator Gateway listening", "port", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("Gateway failure: %v", err)
 	}
 }
 
+func shouldBypass(bodyBytes []byte) bool {
+	return len(bodyBytes) <= bypassThreshold
+}
+
+// compressPayload forwards bodyBytes to the worker at workerPath and returns the compressed
+// payload. If the worker is unreachable or returns non-200, it returns bodyBytes unmodified
+// (fail-open: compression failure must never block a request).
+func (p *ProxyGateway) compressPayload(ctx context.Context, workerPath string, bodyBytes []byte) []byte {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.WorkerURL+workerPath, bytes.NewBuffer(bodyBytes))
+	if err != nil {
+		slog.Error("failed to build worker request", "error", err)
+		return bodyBytes
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.workerClient.Do(req)
+	if err != nil {
+		slog.Warn("worker unreachable, falling back to raw payload", "error", err)
+		return bodyBytes
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		slog.Warn("worker returned non-200, falling back to raw payload", "status", resp.StatusCode)
+		return bodyBytes
+	}
+
+	compressed, err := io.ReadAll(resp.Body)
+	if err != nil {
+		slog.Warn("failed to read worker response, falling back", "error", err)
+		return bodyBytes
+	}
+	return compressed
+}
+
 func (p *ProxyGateway) HandleAnthropicProxy(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, "Read error", http.StatusInternalServerError)
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "read error", http.StatusInternalServerError)
+		}
 		return
 	}
-	r.Body.Close()
+	_ = r.Body.Close()
 
-	var targetPayload []byte
-	if len(bodyBytes) > 16000 {
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, p.WorkerURL+"/v1/compress/anthropic", bytes.NewBuffer(bodyBytes))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := p.workerClient.Do(req)
-		if err != nil {
-			slog.Warn("worker unreachable, falling back to raw payload", "error", err)
-			targetPayload = bodyBytes
-		} else {
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				slog.Warn("worker returned non-200, falling back to raw payload", "status", resp.StatusCode)
-				targetPayload = bodyBytes
-			} else {
-				targetPayload, _ = io.ReadAll(resp.Body)
-			}
-		}
-	} else {
-		targetPayload = bodyBytes
+	targetPayload := bodyBytes
+	if !shouldBypass(bodyBytes) {
+		targetPayload = p.compressPayload(r.Context(), "/v1/compress/anthropic", bodyBytes)
 	}
 
-	remote, _ := url.Parse("https://api.anthropic.com")
-	proxy := httputil.NewSingleHostReverseProxy(remote)
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = remote.Scheme
-		req.URL.Host = remote.Host
-		req.Host = remote.Host
+	remote := p.anthropicRemote
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(req *httputil.ProxyRequest) {
+			req.SetURL(remote)
+			req.Out.Host = remote.Host
+		},
 	}
 
 	r.Body = io.NopCloser(bytes.NewBuffer(targetPayload))
@@ -86,40 +142,30 @@ func (p *ProxyGateway) HandleAnthropicProxy(w http.ResponseWriter, r *http.Reque
 }
 
 func (p *ProxyGateway) HandleOpenAIProxy(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
-		http.Error(w, "Read error", http.StatusInternalServerError)
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "read error", http.StatusInternalServerError)
+		}
 		return
 	}
-	r.Body.Close()
+	_ = r.Body.Close()
 
-	var targetPayload []byte
-	if len(bodyBytes) > 16000 {
-		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, p.WorkerURL+"/v1/compress/openai", bytes.NewBuffer(bodyBytes))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := p.workerClient.Do(req)
-		if err != nil {
-			slog.Warn("worker unreachable, falling back to raw payload", "error", err)
-			targetPayload = bodyBytes
-		} else {
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				slog.Warn("worker returned non-200, falling back to raw payload", "status", resp.StatusCode)
-				targetPayload = bodyBytes
-			} else {
-				targetPayload, _ = io.ReadAll(resp.Body)
-			}
-		}
-	} else {
-		targetPayload = bodyBytes
+	targetPayload := bodyBytes
+	if !shouldBypass(bodyBytes) {
+		targetPayload = p.compressPayload(r.Context(), "/v1/compress/openai", bodyBytes)
 	}
 
-	remote, _ := url.Parse("https://api.openai.com")
-	proxy := httputil.NewSingleHostReverseProxy(remote)
-	proxy.Director = func(req *http.Request) {
-		req.URL.Scheme = remote.Scheme
-		req.URL.Host = remote.Host
-		req.Host = remote.Host
+	remote := p.openaiRemote
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(req *httputil.ProxyRequest) {
+			req.SetURL(remote)
+			req.Out.Host = remote.Host
+		},
 	}
 
 	r.Body = io.NopCloser(bytes.NewBuffer(targetPayload))

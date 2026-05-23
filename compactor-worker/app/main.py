@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -12,13 +13,20 @@ from fastapi.responses import Response
 
 from app.core.ast_guard import ASTSyntaxGuard
 from app.core.compression import compress_text_content, prune_tool_result
-from app.schemas.payload import AnthropicCompressRequest, OpenAICompressRequest
+from app.schemas.payload import (
+    AnthropicCompressRequest,
+    OpenAICompressRequest,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-_guard: ASTSyntaxGuard
+_guard: ASTSyntaxGuard = ASTSyntaxGuard()
 _config: dict = {}
+
+# Matches fenced code blocks: ```lang\n ... ```
+# Non-greedy so nested/adjacent fences parse correctly.
+_CODE_FENCE_RE = re.compile(r"```(\w*)\n(.*?)```", re.DOTALL)
 
 
 @asynccontextmanager
@@ -47,6 +55,31 @@ def _get_tool_config() -> dict:
     return _config.get("rulesets", {}).get("prune_tool_outputs", {})
 
 
+def _compress_text_with_ast_guard(text: str, text_cfg: dict) -> str:
+    """Phase B + C: AST-guard code blocks first, then text-distill natural language.
+
+    Code blocks are extracted, compressed with the AST guard (structural tokens
+    preserved), and re-inserted. Text heuristics run only on non-code content.
+    """
+    parts: list[str] = []
+    last_end = 0
+    for match in _CODE_FENCE_RE.finditer(text):
+        prefix = text[last_end : match.start()]
+        if prefix:
+            parts.append(compress_text_content(prefix, text_cfg))
+        lang = match.group(1) or ""
+        code = match.group(2)
+        compressed_code = _guard.isolate_and_compress(code, lang)
+        parts.append(f"```{lang}\n{compressed_code}```")
+        last_end = match.end()
+    suffix = text[last_end:]
+    if suffix:
+        parts.append(compress_text_content(suffix, text_cfg))
+    if not parts:
+        return compress_text_content(text, text_cfg)
+    return "".join(parts)
+
+
 def _compress_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     tool_cfg = _get_tool_config()
     text_cfg = _get_text_heuristics()
@@ -55,8 +88,10 @@ def _compress_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for msg in messages:
         content = msg.get("content")
         if isinstance(content, str):
-            msg = {**msg, "content": compress_text_content(content, text_cfg)}
+            # Phase B + C: protect code blocks, then distill natural language
+            msg = {**msg, "content": _compress_text_with_ast_guard(content, text_cfg)}
         elif isinstance(content, list):
+            # Phase A: prune tool result outputs
             new_content = []
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
