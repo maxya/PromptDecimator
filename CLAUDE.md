@@ -17,7 +17,7 @@ docker compose logs -f compactor-worker
 
 # Verify stack health
 docker compose ps
-curl -s http://localhost:8000/health          # → {"status":"ok"} (worker, internal)
+docker compose exec -T compactor-worker curl -fsS http://localhost:8000/health
 
 # Test Anthropic proxy path (replace with a real key)
 curl -s http://localhost:8642/v1/messages \
