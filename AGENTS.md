@@ -99,8 +99,7 @@ docker compose logs -f compactor-worker
 
 # Verify health
 docker compose ps
-curl -s http://localhost:8000/health          # worker
-curl -s http://localhost:8642/health          # gateway
+docker compose exec -T compactor-worker curl -fsS http://localhost:8000/health
 
 # Full stack teardown
 docker compose down
