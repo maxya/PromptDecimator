@@ -197,22 +197,14 @@ No local Go toolchain or Python interpreter is required on the host — all comp
 ## Config Schema (`config/decimator.yaml`)
 
 ```yaml
-server:
-  host: "0.0.0.0"
-  port: 8000
-
 compression_profiles:
-  bypass_threshold_bytes: 16000       # gateway reads this; ~4 000 tokens
-  compression_ratio_target: 0.50
   max_uncompressed_tail_messages: 3   # newest N messages are never compressed
 
 rulesets:
   prune_tool_outputs:
     enabled: true
     max_tool_char_limit: 1000
-    retention_strategy: "head_and_tail_digest"
   syntax_preserver:
-    parse_embedded_markdown_codeblocks: true
     languages_enabled:
       - "python"
       - "javascript"
@@ -220,9 +212,12 @@ rulesets:
       - "go"
   text_heuristics:
     strip_duplicate_newlines: true
-    strip_markdown_images: false
     remove_git_diff_hashes: true
 ```
+
+The gateway's bypass threshold is configured separately with the
+`BYPASS_THRESHOLD_BYTES` environment variable (default `16000`) in
+`docker-compose.yml`.
 
 ## Concurrency Model
 

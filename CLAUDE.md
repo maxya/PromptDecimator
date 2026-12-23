@@ -112,13 +112,13 @@ Full diagram and stage specifications: @docs/ARCHITECTURE.md
 
 ## Config
 
-`config/decimator.yaml` controls bypass thresholds, compression profiles, tool pruning, and AST language support. It is bind-mounted at `/app/config/decimator.yaml` inside the worker container. To apply changes to the worker:
+`config/decimator.yaml` controls compression profiles, tool pruning, and AST language support. It is bind-mounted at `/app/config/decimator.yaml` inside the worker container. To apply changes to the worker:
 
 ```bash
 docker compose restart compactor-worker   # reload config — no rebuild needed
 ```
 
-Gateway configuration (upstream URLs, ports) is set via environment variables in `docker-compose.yml`.
+Gateway configuration (upstream URLs, ports, bypass threshold via `BYPASS_THRESHOLD_BYTES`) is set via environment variables in `docker-compose.yml`.
 
 ## Keeping docs updated
 

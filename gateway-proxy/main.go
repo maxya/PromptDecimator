@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -11,18 +12,20 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 )
 
 const (
-	anthropicUpstream = "https://api.anthropic.com"
-	openaiUpstream    = "https://api.openai.com"
-	bypassThreshold   = 16_000
-	maxRequestBytes   = 32 * 1024 * 1024
+	anthropicUpstream      = "https://api.anthropic.com"
+	openaiUpstream         = "https://api.openai.com"
+	defaultBypassThreshold = 16_000
+	maxRequestBytes        = 32 * 1024 * 1024
 )
 
 type ProxyGateway struct {
 	WorkerURL       string
+	BypassThreshold int
 	workerClient    *http.Client
 	anthropicRemote *url.URL
 	openaiRemote    *url.URL
@@ -39,6 +42,15 @@ func main() {
 		port = "8642"
 	}
 
+	bypassThreshold := defaultBypassThreshold
+	if raw := os.Getenv("BYPASS_THRESHOLD_BYTES"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			log.Fatalf("invalid BYPASS_THRESHOLD_BYTES: must be a positive integer")
+		}
+		bypassThreshold = parsed
+	}
+
 	anthropicRemote, err := url.Parse(anthropicUpstream)
 	if err != nil {
 		log.Fatalf("invalid anthropic upstream URL: %v", err)
@@ -50,6 +62,7 @@ func main() {
 
 	gateway := &ProxyGateway{
 		WorkerURL:       workerURL,
+		BypassThreshold: bypassThreshold,
 		workerClient:    &http.Client{Timeout: 10 * time.Second},
 		anthropicRemote: anthropicRemote,
 		openaiRemote:    openaiRemote,
@@ -73,8 +86,12 @@ func main() {
 	}
 }
 
-func shouldBypass(bodyBytes []byte) bool {
-	return len(bodyBytes) <= bypassThreshold
+func (p *ProxyGateway) shouldBypass(bodyBytes []byte) bool {
+	threshold := p.BypassThreshold
+	if threshold <= 0 {
+		threshold = defaultBypassThreshold
+	}
+	return len(bodyBytes) <= threshold
 }
 
 // compressPayload forwards bodyBytes to the worker at workerPath and returns the compressed
@@ -105,6 +122,10 @@ func (p *ProxyGateway) compressPayload(ctx context.Context, workerPath string, b
 		slog.Warn("failed to read worker response, falling back", "error", err)
 		return bodyBytes
 	}
+	if len(compressed) == 0 || !json.Valid(compressed) {
+		slog.Warn("worker returned empty or invalid JSON, falling back to raw payload")
+		return bodyBytes
+	}
 	return compressed
 }
 
@@ -123,7 +144,7 @@ func (p *ProxyGateway) HandleAnthropicProxy(w http.ResponseWriter, r *http.Reque
 	_ = r.Body.Close()
 
 	targetPayload := bodyBytes
-	if !shouldBypass(bodyBytes) {
+	if !p.shouldBypass(bodyBytes) {
 		targetPayload = p.compressPayload(r.Context(), "/v1/compress/anthropic", bodyBytes)
 	}
 
@@ -156,7 +177,7 @@ func (p *ProxyGateway) HandleOpenAIProxy(w http.ResponseWriter, r *http.Request)
 	_ = r.Body.Close()
 
 	targetPayload := bodyBytes
-	if !shouldBypass(bodyBytes) {
+	if !p.shouldBypass(bodyBytes) {
 		targetPayload = p.compressPayload(r.Context(), "/v1/compress/openai", bodyBytes)
 	}
 

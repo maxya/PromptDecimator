@@ -340,4 +340,4 @@ def load_config(path: str = "/app/config/decimator.yaml") -> dict:
 - Install `build-essential` for Tree-sitter native extension compilation (required at `uv sync` time).
 - Copy `pyproject.toml` and `uv.lock` before copying app code — this maximises Docker layer caching.
 - Run as `nobody`; add `USER nobody` before `CMD`.
-- Launch the server with `CMD ["uv", "run", "uvicorn", ...]` — this activates the project venv automatically without a manual `source .venv/bin/activate`.
+- Launch the server directly from the synced virtualenv with `CMD ["/app/.venv/bin/uvicorn", ...]` — avoids `uv run` needing a writable cache directory as `nobody`.

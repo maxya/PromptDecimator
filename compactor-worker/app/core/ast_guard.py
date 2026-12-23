@@ -24,9 +24,9 @@ for _name, _mod in [
     except Exception as exc:
         logger.warning("tree-sitter grammar unavailable for %s: %s", _name, exc)
 
-# typescript grammar package exposes separate language() and language_tsx() functions
+# typescript grammar package exposes separate language_typescript() and language_tsx() functions
 try:
-    _LANGUAGE_MAP["typescript"] = Language(tstypescript.language())
+    _LANGUAGE_MAP["typescript"] = Language(tstypescript.language_typescript())
     _LANGUAGE_MAP["tsx"] = Language(tstypescript.language_tsx())
 except Exception as exc:
     logger.warning("tree-sitter grammar unavailable for typescript: %s", exc)
@@ -66,18 +66,9 @@ class ASTSyntaxGuard:
             )
             return code_content
 
-        lines = code_content.splitlines()
-        processed_lines = []
-        for line in lines:
-            stripped = line.strip()
-            # Only strip lines that are exclusively a comment or blank.
-            # Never strip trailing comments from lines that also contain code.
-            if stripped == "":
-                continue
-            if stripped.startswith(("#", "//")) and stripped == line.strip():
-                continue
-            processed_lines.append(line)
-
+        processed_lines = self._remove_comment_and_blank_lines(
+            code_content, tree.root_node
+        )
         compressed = "\n".join(processed_lines)
 
         # Final safety check: compressed output must still parse without errors.
@@ -90,3 +81,63 @@ class ASTSyntaxGuard:
             return code_content
 
         return compressed
+
+    @staticmethod
+    def _remove_comment_and_blank_lines(
+        code_content: str, root_node: object
+    ) -> list[str]:
+        """Drop blank lines and lines that contain only comment nodes.
+
+        Uses Tree-sitter byte ranges so comment-looking text inside string or
+        template literals is preserved.
+        """
+        comment_spans: list[tuple[int, int]] = []
+        protected_rows: set[int] = set()
+        string_node_types = {
+            "string",
+            "string_content",
+            "template_string",
+            "string_fragment",
+            "interpreted_string_literal",
+            "raw_string_literal",
+        }
+
+        stack = [root_node]
+        while stack:
+            node = stack.pop()
+            node_type = node.type
+            if node_type == "comment":
+                comment_spans.append((node.start_byte, node.end_byte))
+                continue
+            is_string = node_type in string_node_types
+            if is_string or (node.child_count == 0 and node_type != "comment"):
+                if is_string or node.end_point.row > node.start_point.row:
+                    for row in range(node.start_point.row, node.end_point.row + 1):
+                        protected_rows.add(row)
+            stack.extend(node.children)
+
+        processed_lines: list[str] = []
+        offset = 0
+        for row, line in enumerate(code_content.split("\n")):
+            line_bytes = line.encode("utf-8")
+            line_start = offset
+            offset += len(line_bytes) + 1
+
+            if row in protected_rows:
+                processed_lines.append(line)
+                continue
+            if line.strip() == "":
+                continue
+
+            non_ws_offsets = [
+                line_start + index
+                for index, byte in enumerate(line_bytes)
+                if byte not in b" \t\r\n\f\v"
+            ]
+            if non_ws_offsets and all(
+                any(start <= pos < end for start, end in comment_spans)
+                for pos in non_ws_offsets
+            ):
+                continue
+            processed_lines.append(line)
+        return processed_lines

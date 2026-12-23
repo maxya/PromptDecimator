@@ -212,12 +212,12 @@ Install: `brew install act` (macOS). See `docs/TESTS.md` for full usage.
 ## Config (`config/decimator.yaml`)
 
 Key settings:
-- `compression_profiles.bypass_threshold_bytes`: 16000 (gateway reads this)
 - `compression_profiles.max_uncompressed_tail_messages`: 3 newest messages are never compressed
+- `rulesets.prune_tool_outputs.enabled`: enable/disable tool result pruning
 - `rulesets.prune_tool_outputs.max_tool_char_limit`: 1000
 - `rulesets.syntax_preserver.languages_enabled`: python, javascript, typescript, go
 
-Gateway config (upstream URLs, ports) is via environment variables in `docker-compose.yml`.
+Gateway config (upstream URLs, ports, `BYPASS_THRESHOLD_BYTES`) is via environment variables in `docker-compose.yml`.
 
 ## What Not to Build
 

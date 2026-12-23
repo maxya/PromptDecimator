@@ -10,6 +10,7 @@ import (
 )
 
 func TestShouldBypass(t *testing.T) {
+	gateway := &ProxyGateway{BypassThreshold: defaultBypassThreshold}
 	tests := []struct {
 		name string
 		size int
@@ -24,10 +25,20 @@ func TestShouldBypass(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body := make([]byte, tt.size)
-			if got := shouldBypass(body); got != tt.want {
+			if got := gateway.shouldBypass(body); got != tt.want {
 				t.Errorf("shouldBypass(%d bytes) = %v, want %v", tt.size, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestShouldBypassHonorsConfiguredThreshold(t *testing.T) {
+	gateway := &ProxyGateway{BypassThreshold: 100}
+	if !gateway.shouldBypass(make([]byte, 100)) {
+		t.Error("expected body at custom threshold to bypass")
+	}
+	if gateway.shouldBypass(make([]byte, 101)) {
+		t.Error("expected body over custom threshold to be compressed")
 	}
 }
 
@@ -57,6 +68,23 @@ func TestCompressPayloadWorkerNonOK(t *testing.T) {
 	result := gateway.compressPayload(context.Background(), "/v1/compress/anthropic", body)
 	if !bytes.Equal(result, body) {
 		t.Errorf("fail-open violated: got modified body on worker non-200")
+	}
+}
+
+func TestCompressPayloadInvalidWorkerJSONFallsBack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{not-json`))
+	}))
+	defer srv.Close()
+
+	gateway := &ProxyGateway{
+		WorkerURL:    srv.URL,
+		workerClient: &http.Client{},
+	}
+	body := []byte(`{"model":"test","messages":[]}`)
+	result := gateway.compressPayload(context.Background(), "/v1/compress/anthropic", body)
+	if !bytes.Equal(result, body) {
+		t.Errorf("fail-open violated: got modified body on invalid worker JSON")
 	}
 }
 

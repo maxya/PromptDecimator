@@ -11,6 +11,7 @@ services:
     environment:
       - WORKER_URL=http://compactor-worker:8000
       - PROXY_PORT=8642
+      - BYPASS_THRESHOLD_BYTES=16000
       - LOG_LEVEL=info
     depends_on:
       compactor-worker:

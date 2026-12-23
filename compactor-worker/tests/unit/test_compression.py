@@ -52,3 +52,18 @@ def test_prune_tool_result_exact_boundary():
     content = "x" * 1000
     result = prune_tool_result(content, max_chars=1000)
     assert result == content
+
+
+def test_prune_tool_result_preserves_fenced_code_block():
+    prose = "log line\n" * 200
+    code = "```python\nx = 1\n# keep\n```"
+    content = prose + code + prose
+    result = prune_tool_result(content, max_chars=200)
+    assert code in result
+    assert "chars removed" in result
+
+
+def test_prune_tool_result_does_not_truncate_large_code_block():
+    code = "```python\n" + "x = 1\n" * 500 + "```"
+    result = prune_tool_result(code, max_chars=100)
+    assert result == code

@@ -67,3 +67,29 @@ def test_clean_unstructured_text():
     text = "hello    world\n\n\nfoo   bar"
     result = guard.clean_unstructured_text(text)
     assert result == "hello world\nfoo bar"
+
+
+def test_string_literal_contents_are_preserved():
+    guard = ASTSyntaxGuard()
+    code = 's = """\n# heading\n\nbody\n"""\nprint(s)'
+    result = guard.isolate_and_compress(code, "python")
+    assert "# heading" in result
+    assert "# heading\n\nbody" in result
+    tree = guard.parsers["python"].parse(result.encode())
+    assert not tree.root_node.has_error
+
+
+def test_typescript_and_tsx_parsers_registered():
+    guard = ASTSyntaxGuard()
+    assert "typescript" in guard.parsers
+    assert "tsx" in guard.parsers
+
+
+def test_typescript_comment_lines_removed_and_output_parses():
+    guard = ASTSyntaxGuard()
+    code = "\n// comment\nexport const x: number = 1\n"
+    result = guard.isolate_and_compress(code, "typescript")
+    assert "// comment" not in result
+    assert "export const x" in result
+    tree = guard.parsers["typescript"].parse(result.encode())
+    assert not tree.root_node.has_error
